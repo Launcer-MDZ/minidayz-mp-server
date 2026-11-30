@@ -10,9 +10,9 @@ const env = process.env;
 const PORT = Number(env.PORT) || 7777;
 const DATA_DIR = env.DATA_DIR || '/data';          // pasang Railway Volume di /data supaya dunia tersimpan
 const cfg = {
-  name: env.SERVER_NAME || 'MiniDayZ+ Reimagined 2.3.9-mp27c4 Indonesia Server | BaseB,PvP,PvE,Bunker,IslandTravel',
+  name: env.SERVER_NAME || 'MiniDayZ+ Reimagined 2.3.9-mp27c4 Indonesia Server',
   pw: env.SERVER_PASSWORD || '',
-  max: Number(env.MAX_PLAYERS) || 20,
+  max: Number(env.MAX_PLAYERS) || 40,
   pvp: env.PVP === '0' ? 0 : 1,
   save: Math.max(1, Number(env.SAVE_MINUTES) || 10),   // jeda minimal simpan otomatis (menit); tiap simpan membuat game membeku sesaat
   region: env.REGION || 'Indonesia',
@@ -196,6 +196,11 @@ hub.difficultyFn = async (level) => {
   if (!r.ok) throw new Error(r.error || 'tidak ada variabel yang bisa diubah');
   console.log('kesulitan diubah ke', name, '(' + r.set + ' variabel' + (r.missing && r.missing.length ? ', tidak ditemukan: ' + r.missing.join(',') : '') + ')');
   return { level: r.level, set: r.set, missing: r.missing };
+};
+hub.restartHostFn = async () => {          // dipakai jadwal "restart": simpan dunia lalu tutup game host (otomatis dibuka lagi)
+  if (!cur) throw new Error('game host belum siap');
+  await forceSaveNow(); hub.sendSave(); await new Promise(r => setTimeout(r, 4000));
+  console.log('restart game host (jadwal atau web)'); await cur.ctx.close().catch(() => {});
 };
 hub.weatherFn = async (vars, lock, free) => {
   if (!cur) throw new Error('game host belum siap');

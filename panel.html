@@ -21,9 +21,9 @@ const act=(c,a)=>api('act?c='+c+'&a='+encodeURIComponent(JSON.stringify(a||{})))
 const h=(t,p,...c)=>{const e=document.createElement(t);for(const k in(p||{})){const v=p[k];if(k.slice(0,2)==='on')e[k]=v;else if(k==='class')e.className=v;else if(v!==false&&v!=null)e.setAttribute(k,v===true?'':v);}
 c.flat(9).forEach(x=>{if(x!=null&&x!==false)e.append(x.nodeType?x:String(x));});return e;};
 const b=(t,f,cls)=>h('button',{onclick:f,class:cls||''},t);
-let S=null,ITEMS=[],RD=[],LOGS=[],BK=null;
-const U={isl:{labels:{},current:null},wx:null,wxLock:false,diffNow:'?',vt:'',vtAdm:'',car:'1',carm:'',carAdm:'',tpPeer:'',tpX:'',tpY:'',tpDest:'',tpAdm:'',nbC:'',nbR:'',nbP:'',bkLabel:'',annDraft:null,nk:'1',nn:'1',na:'',nbv:'',vbv:'',tab:'pemain',q:'',cat:'all',sel:null,qty:'1',st:'',cond:'100',tgt:'',hour:'12',say:''};
-const TABS=[['pemain','Pemain'],['barang','Barang & kit'],['dunia','Dunia'],['spawn','Spawn'],['alat','Alat'],['cadangan','Cadangan'],['aturan','Aturan'],['aman','Keamanan'],['log','Log']];
+let S=null,ITEMS=[],RD=[],LOGS=[],BK=null,HI=[],SCH=null,PR=[];
+const U={hq:'',sd:null,pn:'',isl:{labels:{},current:null},wx:null,wxLock:false,diffNow:'?',vt:'',vtAdm:'',car:'1',carm:'',carAdm:'',tpPeer:'',tpX:'',tpY:'',tpDest:'',tpAdm:'',nbC:'',nbR:'',nbP:'',bkLabel:'',annDraft:null,nk:'1',nn:'1',na:'',nbv:'',vbv:'',tab:'pemain',q:'',cat:'all',sel:null,qty:'1',st:'',cond:'100',tgt:'',hour:'12',say:''};
+const TABS=[['pemain','Pemain'],['barang','Barang & kit'],['dunia','Dunia'],['spawn','Spawn'],['alat','Alat'],['cadangan','Cadangan'],['riwayat','Riwayat'],['jadwal','Jadwal'],['paket','Paket'],['aturan','Aturan'],['aman','Keamanan'],['log','Log']];
 const nm=id=>{const x=ITEMS.find(i=>i[0]===id);return x?x[1]:'#'+id;};
 const ACTN={notify:'beri tahu admin',kick:'kick',ban:'ban',banip:'ban + IP','allowed (admin)':'diizinkan (admin)',logged:'dicatat'};
 const typing=()=>{const a=document.activeElement;return a&&/INPUT|SELECT|TEXTAREA/.test(a.tagName)&&app.contains(a);};
@@ -31,7 +31,7 @@ const bind=(id,k,type,ph)=>h('input',{id,type:type||'text',value:U[k],placeholde
 
 async function load(){
   try{S=await api('state');if(!ITEMS.length)ITEMS=(await api('items')).items||[];if(!RD.length)RD=(await api('rulesdata')).defs||[];
-    if(U.tab==='log')LOGS=(await api('logdata')).lines||[];if(U.tab==='cadangan')BK=await api('backups');if(U.tab==='dunia'){const d=await api('difficulty');U.diffNow=d.ok?d.level:'?';const w=await api('weather');U.wx=w.ok?w:null;const il=await api('islands');if(il.ok)U.isl=il;}}catch(e){S=null;}
+    if(U.tab==='log')LOGS=(await api('logdata')).lines||[];if(U.tab==='cadangan')BK=await api('backups');if(U.tab==='riwayat')HI=(await api('history')).rows||[];if(U.tab==='jadwal')SCH=await api('schedule');if(U.tab==='paket')PR=(await api('presets')).presets||[];if(U.tab==='dunia'){const d=await api('difficulty');U.diffNow=d.ok?d.level:'?';const w=await api('weather');U.wx=w.ok?w:null;const il=await api('islands');if(il.ok)U.isl=il;}}catch(e){S=null;}
   if(!typing())draw();
 }
 function draw(){
@@ -39,7 +39,7 @@ function draw(){
   if(!S){app.replaceChildren('Gagal memuat (kunci salah atau server mati).');return;}
   ttl.textContent=S.name||'MiniDayZ Admin';
   sub.textContent=(S.online?'online':'host offline')+(S.fps!=null?' · '+S.fps+' fps':'')+(S.mem!=null?' · '+S.mem+' MB':'')+(S.world?' · hari '+S.world.day+' · '+Math.floor(S.world.time/60)+':'+('0'+Math.round(S.world.time%60)).slice(-2):'');
-  const f={pemain:pemain,barang:barang,dunia:dunia,spawn:spawn,alat:alat,cadangan:cadangan,aturan:aturan,aman:aman,log:log}[U.tab];
+  const f={pemain:pemain,barang:barang,dunia:dunia,spawn:spawn,alat:alat,cadangan:cadangan,riwayat:riwayat,jadwal:jadwal,paket:paket,aturan:aturan,aman:aman,log:log}[U.tab];
   app.replaceChildren(f());
 }
 function pemain(){
@@ -206,6 +206,73 @@ function npcOff(d,ru){
   const set=ids=>act('rule',{key:d.k,value:ids.join(',')});
   return h('div',{},d.opts.map(o=>h('label',{style:'display:inline-block;margin:3px 10px 3px 0'},h('input',{type:'checkbox',checked:cur.includes(o.id),onchange:e=>{set(e.target.checked?cur.concat([o.id]):cur.filter(x=>x!==o.id));}}),' '+o.label)),
     b('Semua boleh muncul (bawaan)',()=>set([]),'g'));
+}
+
+function riwayat(){
+  const q=(U.hq||'').toLowerCase();
+  const rows=(HI||[]).filter(e=>!q||e.name.toLowerCase().includes(q)||e.uid.toLowerCase().includes(q)||(e.names||[]).some(n=>n.toLowerCase().includes(q))).slice(0,80);
+  const ago=t=>{const s=Math.max(0,(Date.now()-t)/1000);return s<90?'baru saja':s<5400?Math.round(s/60)+' mnt lalu':s<129600?Math.round(s/3600)+' jam lalu':Math.round(s/86400)+' hari lalu';};
+  const dur=s=>s<3600?Math.round(s/60)+' mnt':(s/3600).toFixed(1)+' jam';
+  return h('div',{},h('h4',{},'Riwayat pemain ('+(HI||[]).length+')'),h('input',{value:U.hq||'',placeholder:'cari nama atau UID',oninput:e=>{U.hq=e.target.value;}}),b('Cari',()=>draw()),
+    rows.length?rows.map(e=>h('div',{class:'c'},h('b',{},e.name),(e.names||[]).length>1?h('small',{},' (juga: '+e.names.filter(n=>n!==e.name).join(', ')+')'):null,e.online?' [ONLINE]':'',e.admin?' [ADMIN]':'',e.banned?' [BAN]':'',h('br'),
+      h('small',{},e.uid.slice(0,12)+' · IP '+((e.ips||[])[0]||'-')+' · terakhir '+ago(e.last)+' · masuk '+e.joins+'x · main '+dur(e.secs)),h('br'),
+      b(e.admin?'Cabut admin':'Jadikan admin',()=>api('histadmin?uid='+encodeURIComponent(e.uid)+'&on='+(e.admin?0:1)).then(j=>{if(!j.ok)alert(j.error);load();}),e.admin?'on':''),
+      b('Ban',()=>{if(confirm('Ban '+e.name+'?'))act('banid',{uid:e.uid,ip:'',name:e.name,text:'riwayat'});},'r'),
+      (e.ips||[])[0]?b('Ban + IP',()=>{if(confirm('Ban '+e.name+' + IP?'))act('banid',{uid:e.uid,ip:e.ips[0],name:e.name,text:'riwayat'});},'r'):null,
+      b('Lupakan',()=>{if(confirm('Hapus dari riwayat?'))api('histdel?uid='+encodeURIComponent(e.uid)).then(load);},'g'))):h('small',{},'Belum ada.'),
+    h('small',{},'Admin dari sini bersifat tetap: pemain offline mendapat hak admin saat masuk lagi.'));
+}
+const STEPS=[['say','Pengumuman'],['save','Simpan dunia'],['weather','Cuaca'],['bunker','Bunker'],['pvp','PvP'],['time','Atur jam'],['backup','Cadangan'],['restart','Restart game host'],['difficulty','Kesulitan'],['rule','Aturan angka']];
+const defStep=k=>({say:{do:'say',text:''},save:{do:'save'},weather:{do:'weather',mode:'cerah',lock:false},bunker:{do:'bunker',act:'open'},pvp:{do:'pvp',on:true},time:{do:'time',hour:12},backup:{do:'backup',push:true},restart:{do:'restart'},difficulty:{do:'difficulty',level:'Regular'},rule:{do:'rule',key:'mp_loot_pct',value:100}})[k];
+const TPL={
+  restart:()=>({name:'Restart harian',kind:'daily',at:'04:00',warnS:'30,5,1',on:true,steps:[{do:'say',text:'Server restart sebentar lagi, dunia disimpan otomatis'},{do:'save'},{do:'backup',push:false},{do:'restart'}]}),
+  umum:()=>({name:'Pengumuman berkala',kind:'every',every:15,on:true,steps:[{do:'say',text:'Selamat bermain!'}]}),
+  cadang:()=>({name:'Cadangan tiap 6 jam',kind:'every',every:360,on:true,steps:[{do:'backup',push:true}]}),
+  cuaca:()=>({name:'Cerah tiap pagi',kind:'daily',at:'06:00',warnS:'',on:true,steps:[{do:'weather',mode:'cerah',lock:false}]})
+};
+function jadwal(){
+  const SC=SCH||{tz:7,now:'--:--',tasks:[]},D=U.sd;
+  const desc=t=>(t.kind==='daily'?'tiap hari '+t.at+((t.warn||[]).length&&t.steps.some(s=>s.do==='restart')?' (peringatan '+t.warn.join('/')+' mnt)':''):'tiap '+t.every+' menit')+' → '+t.steps.map(s=>(STEPS.find(x=>x[0]===s.do)||[0,s.do])[1]+(s.text?': '+s.text.slice(0,18):s.mode?': '+s.mode:s.act?': '+s.act:s.level?': '+s.level:'')).join(', ');
+  const toSend=d=>Object.assign({},d,{warn:String(d.warnS||'').split(',').map(x=>Number(x.trim())).filter(x=>x>0)});
+  const put=t=>api('scheduleput?t='+encodeURIComponent(JSON.stringify(t))).then(j=>{if(!j.ok)alert(j.error);else U.sd=null;load();});
+  const stepUI=(s,i)=>h('div',{class:'c'},
+    h('select',{onchange:e=>{D.steps[i]=defStep(e.target.value);draw();}},STEPS.map(k=>h('option',{value:k[0],selected:k[0]===s.do},k[1]))),' ',
+    s.do==='say'?h('input',{value:s.text||'',style:'width:90%;margin-top:6px',placeholder:'isi pengumuman',oninput:e=>{s.text=e.target.value;}}):null,
+    s.do==='weather'?[h('select',{onchange:e=>{s.mode=e.target.value;}},['cerah','hujan','badai'].map(m=>h('option',{selected:s.mode===m},m))),h('label',{},h('input',{type:'checkbox',checked:!!s.lock,onchange:e=>{s.lock=e.target.checked;}}),' kunci')]:null,
+    s.do==='bunker'?h('select',{onchange:e=>{s.act=e.target.value;}},[['open','buka'],['close','tutup']].map(m=>h('option',{value:m[0],selected:s.act===m[0]},m[1]))):null,
+    s.do==='pvp'?h('select',{onchange:e=>{s.on=e.target.value==='1';}},[['1','nyala'],['0','mati']].map(m=>h('option',{value:m[0],selected:(s.on?'1':'0')===m[0]},m[1]))):null,
+    s.do==='time'?['jam ',h('input',{type:'number',min:0,max:23,value:s.hour,style:'width:70px',oninput:e=>{s.hour=Number(e.target.value);}})]:null,
+    s.do==='backup'?h('label',{},h('input',{type:'checkbox',checked:s.push!==false,onchange:e=>{s.push=e.target.checked;}}),' push ke GitHub'):null,
+    s.do==='difficulty'?h('select',{onchange:e=>{s.level=e.target.value;}},[['Novice','Pemula'],['Regular','Biasa'],['Veteran','Veteran'],['Legend','Legendaris']].map(m=>h('option',{value:m[0],selected:s.level===m[0]},m[1]))):null,
+    s.do==='rule'?[h('select',{onchange:e=>{s.key=e.target.value;}},RD.filter(d=>d.type!=='l').map(d=>h('option',{value:d.k,selected:s.key===d.k},d.label.slice(0,40)))),' = ',h('input',{type:'number',step:'any',value:s.value,style:'width:80px',oninput:e=>{s.value=Number(e.target.value);}})]:null,
+    ' ',b('Hapus langkah',()=>{D.steps.splice(i,1);draw();},'g'));
+  return h('div',{},h('h4',{},'Jadwal aksi otomatis'),
+    h('div',{},'Jam server sekarang: ',h('b',{},SC.now),' (UTC',SC.tz>=0?'+':'',SC.tz,') zona ',h('input',{type:'number',min:-12,max:14,value:SC.tz,style:'width:60px',id:'tz'}),b('Simpan zona',()=>api('scheduletz?tz='+encodeURIComponent(document.getElementById('tz').value)).then(j=>{if(!j.ok)alert(j.error);load();}),'g')),
+    SC.tasks.length?SC.tasks.map(t=>h('div',{class:'c'},h('b',{},t.name),t.on?'':' (nonaktif)',h('br'),h('small',{},desc(t)),h('br'),
+      h('small',{},t.last?'Terakhir: '+new Date(t.last.at).toLocaleString()+(t.last.ok?' selesai':' GAGAL - '+t.last.msg):'Belum pernah jalan'),h('br'),
+      b('Jalankan sekarang',()=>{if(confirm('Jalankan "'+t.name+'" sekarang?'))api('schedulerun?id='+t.id).then(j=>{alert(j.ok?'Selesai':j.error);load();});}),
+      b(t.on?'Nonaktifkan':'Aktifkan',()=>put(Object.assign({},t,{on:!t.on})),'g'),
+      b('Ubah',()=>{U.sd=Object.assign({},t,{warnS:(t.warn||[]).join(','),steps:t.steps.map(s=>Object.assign({},s))});draw();},'g'),
+      b('Hapus',()=>{if(confirm('Hapus tugas?'))api('scheduledel?id='+t.id).then(load);},'r'))):h('small',{},'Belum ada tugas.'),
+    h('h4',{},D?(D.id?'Ubah tugas':'Tugas baru'):'Buat tugas'),
+    D?h('div',{},
+      'Nama ',h('input',{value:D.name,oninput:e=>{D.name=e.target.value;}}),h('br'),
+      h('select',{onchange:e=>{D.kind=e.target.value;draw();}},[['daily','Tiap hari pada jam'],['every','Tiap N menit']].map(m=>h('option',{value:m[0],selected:D.kind===m[0]},m[1]))),' ',
+      D.kind==='daily'?['HH:MM ',h('input',{value:D.at||'04:00',style:'width:80px',oninput:e=>{D.at=e.target.value;}}),h('br'),'peringatan sebelum restart (menit, pisah koma) ',h('input',{value:D.warnS||'',style:'width:90px',oninput:e=>{D.warnS=e.target.value;}})]:['N ',h('input',{type:'number',min:1,max:1440,value:D.every||15,style:'width:80px',oninput:e=>{D.every=Number(e.target.value);}})],
+      D.steps.map(stepUI),
+      b('Tambah langkah',()=>{if(D.steps.length<8){D.steps.push(defStep('say'));draw();}}),b('Simpan tugas',()=>put(toSend(D))),b('Batal',()=>{U.sd=null;draw();},'g')
+    ):h('div',{},h('small',{},'Mulai dari template: '),b('Restart harian',()=>{U.sd=TPL.restart();draw();}),b('Pengumuman berkala',()=>{U.sd=TPL.umum();draw();}),b('Cadangan tiap 6 jam',()=>{U.sd=TPL.cadang();draw();}),b('Cerah tiap pagi',()=>{U.sd=TPL.cuaca();draw();}),b('Kosong',()=>{U.sd={name:'Tugas baru',kind:'daily',at:'12:00',warnS:'',on:true,steps:[defStep('say')]};draw();},'g')),
+    h('small',{},'Restart memakai peringatan otomatis ke pemain, menyimpan dunia, lalu menutup game host; host dibuka lagi sendiri dan pemain perlu masuk ulang.'));
+}
+function paket(){
+  return h('div',{},h('h4',{},'Paket pengaturan'),
+    PR.length?PR.map(p=>h('div',{class:'c'},h('b',{},p.name),p.builtin?' (contoh)':'',h('br'),
+      h('small',{},p.rules+' aturan'+(p.kit!==null?' · kit '+p.kit+' barang':'')+(p.pvp!==null?' · PvP '+(p.pvp?'nyala':'mati'):'')+(p.announce!==null?' · '+p.announce+' pengumuman':'')+(p.at?' · '+new Date(p.at).toLocaleDateString():'')),h('br'),
+      b('Muat',()=>{if(confirm('Muat paket "'+p.name+'"? Aturan yang tidak ada di paket dikembalikan ke bawaan. Berlaku langsung untuk semua pemain.'))api('presetload?name='+encodeURIComponent(p.name)).then(j=>{alert(j.ok?'Dimuat ('+j.rules+' perubahan aturan)':j.error);});},'r'),
+      p.builtin?null:b('Hapus',()=>{if(confirm('Hapus paket?'))api('presetdel?name='+encodeURIComponent(p.name)).then(load);},'g'))):h('small',{},'Belum ada.'),
+    h('h4',{},'Simpan pengaturan sekarang'),h('input',{value:U.pn,placeholder:'nama paket',oninput:e=>{U.pn=e.target.value;}}),
+    b('Simpan',()=>{if(!U.pn.trim())return alert('Isi nama paket.');api('presetsave?name='+encodeURIComponent(U.pn)).then(j=>{if(!j.ok)alert(j.error);else{U.pn='';}load();});}),
+    h('small',{},' Disimpan: aturan dunia, kit awal, PvP, dan pengumuman yang sedang aktif. Paket "contoh" hanya contoh; semantik aturannya mengikuti label di tab Aturan.'));
 }
 function aturan(){
   const ru=S.rules||{};

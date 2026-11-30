@@ -93,6 +93,89 @@ function createHub(opts = {}) {
   let islandLabels = {}; try { const j = JSON.parse(fs.readFileSync(ISLAND_FILE, 'utf8')); if (j && typeof j === 'object') islandLabels = j; } catch (e) {}
   const ACCLEAR_FILE = path.join(DATA_DIR, 'hub-acclear.json');
   let acClearedAt = 0; try { acClearedAt = Number(JSON.parse(fs.readFileSync(ACCLEAR_FILE, 'utf8')).at) || 0; } catch (e) {}
+  // ---- simpan JSON dengan jeda ----
+  const saveTimers = {};
+  function saveJsonSoon(file, obj) { clearTimeout(saveTimers[file]); saveTimers[file] = setTimeout(() => { try { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(file, JSON.stringify(obj)); } catch (e) {} }, 1500); if (saveTimers[file].unref) saveTimers[file].unref(); }
+  const loadJson = (file, def) => { try { const j = JSON.parse(fs.readFileSync(file, 'utf8')); return j && typeof j === 'object' ? j : def; } catch (e) { return def; } };
+
+  // ---- riwayat pemain (per UID) ----
+  const HIST_FILE = path.join(DATA_DIR, 'hub-players.json'); const history = loadJson(HIST_FILE, {});
+  function histJoin(p, ip) {
+    if (!p.uid) return; const now = Date.now();
+    const e = history[p.uid] || (history[p.uid] = { uid: p.uid, name: p.name, names: [], ips: [], first: now, last: now, joins: 0, secs: 0 });
+    e.name = p.name; e.last = now; e.joins++; p.sessionStart = now;
+    if (!e.names.includes(p.name)) e.names = [p.name].concat(e.names).slice(0, 5);
+    if (ip && !e.ips.includes(ip)) e.ips = [ip].concat(e.ips).slice(0, 5);
+    const keys = Object.keys(history); if (keys.length > 1500) keys.sort((a, b) => history[a].last - history[b].last).slice(0, keys.length - 1500).forEach(k => delete history[k]);
+    saveJsonSoon(HIST_FILE, history);
+  }
+  function histLeave(p) { const e = p.uid && history[p.uid]; if (!e) return; const now = Date.now(); e.last = now; if (p.sessionStart) e.secs += Math.round((now - p.sessionStart) / 1000); saveJsonSoon(HIST_FILE, history); }
+
+  // ---- jadwal aksi otomatis ----
+  const SCHED_FILE = path.join(DATA_DIR, 'hub-schedule.json'); const sched = Object.assign({ tz: 7, tasks: [] }, loadJson(SCHED_FILE, {}));
+  const STEP_DO = ['say', 'save', 'weather', 'bunker', 'pvp', 'time', 'backup', 'restart', 'difficulty', 'rule'];
+  const WX = { cerah: { Rain: 0, rains_level: 0 }, hujan: { Rain: 1, rains_level: 1 }, badai: { Rain: 1, rains_level: 2 } };
+  const local = ts => new Date(ts + sched.tz * 3600000);
+  const pad2 = n => ('0' + n).slice(-2), hhmm = d => pad2(d.getUTCHours()) + ':' + pad2(d.getUTCMinutes()), dkey = d => d.toISOString().slice(0, 10);
+  const minusMin = (at, m) => { const p = at.split(':').map(Number), t = ((p[0] * 60 + p[1] - m) % 1440 + 1440) % 1440; return pad2(Math.floor(t / 60)) + ':' + pad2(t % 60); };
+  async function runStep(st) {
+    if (!host) throw new Error('host offline');
+    switch (st.do) {
+      case 'say': sendAc('say', { text: String(st.text || '').slice(0, 200) }); break;
+      case 'save': if (api.forceSave) await api.forceSave(); sendAc('save', {}); break;
+      case 'weather': if (!api.weatherFn) throw new Error('butuh start.js terbaru'); if (!WX[st.mode]) throw new Error('mode cuaca salah'); await api.weatherFn(WX[st.mode], !!st.lock, false); break;
+      case 'bunker': if (st.act !== 'open' && st.act !== 'close') throw new Error('bunker: open atau close'); sendAc('bunker', { act: st.act }); break;
+      case 'pvp': sendAc('pvp', { on: !!st.on }); break;
+      case 'time': sendAc('time', { minutes: Math.max(0, Math.min(23, Number(st.hour) || 0)) * 60 }); break;
+      case 'backup': if (!api.control) throw new Error('cadangan belum aktif'); await api.control.backup('jadwal', st.push !== false); break;
+      case 'restart': if (!api.restartHostFn) throw new Error('butuh start.js terbaru'); await api.restartHostFn(); break;
+      case 'difficulty': if (!api.difficultyFn) throw new Error('butuh start.js terbaru'); await api.difficultyFn(String(st.level)); break;
+      case 'rule': { const d = RULE_DEFS.find(x => x[0] === st.key); if (!d || d[2] === 'l' || !isFinite(Number(st.value))) throw new Error('aturan tidak valid'); sendAc('rule', { key: d[0], value: Number(st.value) }); break; }
+      default: throw new Error('langkah tidak dikenal');
+    }
+  }
+  async function runTask(t, why) {
+    const out = { at: Date.now(), ok: true, msg: why };
+    try { for (const st of t.steps) { await runStep(st); await new Promise(r => setTimeout(r, 200)); } } catch (e) { out.ok = false; out.msg = String(e && e.message || e).slice(0, 120); }
+    t.last = out; log(`jadwal "${t.name}": ${out.ok ? 'selesai (' + why + ')' : 'gagal - ' + out.msg}`); saveJsonSoon(SCHED_FILE, sched); return out;
+  }
+  function schedTick(ts) {
+    const L = local(ts), key = dkey(L), cur = hhmm(L);
+    sched.tasks.forEach(t => {
+      if (!t.on) return;
+      if (t.kind === 'daily') {
+        const fired = t.fired || (t.fired = {}); for (const k in fired) if (k.slice(0, 10) !== key) delete fired[k];
+        if (t.steps.some(s => s.do === 'restart')) (t.warn || []).forEach(m => { if (cur === minusMin(t.at, m) && !fired[key + '|w' + m]) { fired[key + '|w' + m] = 1; if (host) sendAc('say', { text: 'Server restart dalam ' + m + ' menit' }); } });
+        if (cur === t.at && !fired[key + '|run']) { fired[key + '|run'] = 1; runTask(t, 'jadwal'); }
+      } else if (t.kind === 'every') {
+        if (!t.next) t.next = ts + t.every * 60000;
+        if (ts >= t.next) { t.next = ts + t.every * 60000; runTask(t, 'jadwal'); }
+      }
+    });
+  }
+  const schedTimer = setInterval(() => schedTick(Date.now()), 15000); if (schedTimer.unref) schedTimer.unref();
+  const pickStep = s => ({ do: s.do, text: s.text === undefined ? undefined : String(s.text).slice(0, 200), mode: s.mode, lock: s.lock, act: s.act, on: s.on, hour: s.hour, push: s.push, level: s.level, key: s.key, value: s.value });
+  function normTask(j, old) {
+    const t = { id: old ? old.id : 't' + Date.now().toString(36) + Math.floor(Math.random() * 99), name: String(j.name || 'Tugas').replace(/[<>"'`]/g, '').trim().slice(0, 40) || 'Tugas', kind: j.kind === 'every' ? 'every' : 'daily', on: j.on !== false, steps: [], warn: [] };
+    if (t.kind === 'daily') { if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(j.at))) throw new Error('jam harus HH:MM'); t.at = j.at; t.warn = (Array.isArray(j.warn) ? j.warn : []).map(Number).filter(m => m > 0 && m <= 180).slice(0, 4); }
+    else { t.every = Math.round(Number(j.every)); if (!(t.every >= 1 && t.every <= 1440)) throw new Error('interval 1-1440 menit'); }
+    (Array.isArray(j.steps) ? j.steps : []).slice(0, 8).forEach(s => { if (!s || !STEP_DO.includes(s.do)) throw new Error('langkah tidak dikenal'); t.steps.push(pickStep(s)); });
+    if (!t.steps.length) throw new Error('minimal satu langkah');
+    if (old && old.last) t.last = old.last; return t;
+  }
+
+  // ---- paket pengaturan ----
+  const PRESET_FILE = path.join(DATA_DIR, 'hub-presets.json'); const presets = loadJson(PRESET_FILE, {});
+  const BUILTIN = { 'Contoh: PvE santai': { builtin: true, rules: { mp_team_ff: 0, mp_no_raid: 1 }, pvp: false }, 'Contoh: Hardcore': { builtin: true, rules: { mp_team_ff: 1, mp_loot_pct: 70, mp_raid_level: 3 }, pvp: true } };
+  const allPresets = () => Object.assign({}, BUILTIN, presets);
+  const presetSummary = (n, p) => ({ name: n, builtin: !!p.builtin, at: p.at || null, rules: Object.keys(p.rules || {}).length, kit: p.kit ? (p.kit.items || []).length : null, pvp: p.pvp === undefined ? null : !!p.pvp, announce: p.announce ? (p.announce.list || []).length : null });
+  function presetApply(p) {
+    const cur = rulesNow || {}; let n = 0;
+    RULE_DEFS.forEach(d => { const k = d[0]; if (p.rules && p.rules[k] !== undefined) { sendAc('rule', { key: k, value: p.rules[k] }); n++; } else if (cur[k] !== undefined) { sendAc('rule', { key: k, value: '' }); n++; } });
+    if (p.kit) sendAc('kit', p.kit); if (p.pvp !== undefined) sendAc('pvp', { on: !!p.pvp }); if (p.announce) sendAc('announce', p.announce);
+    return n;
+  }
+
   const GIFT_FILE = path.join(DATA_DIR, 'hub-gifts.json');
   try { const g = JSON.parse(fs.readFileSync(GIFT_FILE, 'utf8')); if (Array.isArray(g)) gifts = g; } catch (e) {}
   function saveGifts() { try { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(GIFT_FILE, JSON.stringify(gifts)); } catch (e) {} }
@@ -229,6 +312,7 @@ load();setInterval(load,5000);
     // host menerima UID dan alamat pemain (ban, panel admin); pemain lain hanya nama (seperti hub resmi)
     everyone().forEach(x => { if (x.ws !== ws) send(x.ws, x === host ? { t: 'joined', id, name: p.name, uid: p.uid, ip } : { t: 'joined', id, name: p.name }); });
     log(`+ ${p.name} (${id}) uid=${p.uid || '-'} ${ip}  [${peers.size}/${room.max}]`);
+    histJoin(p, ip);
     if (api.onPlayers) api.onPlayers(peers.size);
     if (p.uid && adminUids.has(p.uid)) setTimeout(() => { if (peers.has(id)) sendAc('admin', { peer: id, on: true }); }, 1500);
   }
@@ -337,6 +421,7 @@ load();setInterval(load,5000);
     peers.delete(me.id);
     everyone().forEach(x => send(x.ws, { t: 'left', id: me.id }));
     log(`- ${me.name} (${me.id})  [${peers.size}]`);
+    histLeave(me);
     if (api.onPlayers) api.onPlayers(peers.size);
     pumpQueue();
   }
@@ -479,6 +564,50 @@ load();setInterval(load,5000);
         try { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(ISLAND_FILE, JSON.stringify(islandLabels)); } catch (e) {}
         return res.end(JSON.stringify({ ok: true, labels: islandLabels }));
       }
+      if (url.pathname === '/admin/history') {
+        const online = new Set([...peers.values()].map(p => p.uid)), bans = (hostState && hostState.bans) || {};
+        const rows = Object.values(history).sort((a, b) => b.last - a.last).slice(0, 500).map(e => Object.assign({}, e, { online: online.has(e.uid), admin: adminUids.has(e.uid), banned: !!(bans.uid && bans.uid[e.uid]) }));
+        return res.end(JSON.stringify({ ok: true, rows }));
+      }
+      if (url.pathname === '/admin/histdel') { delete history[String(url.searchParams.get('uid') || '')]; saveJsonSoon(HIST_FILE, history); return res.end('{"ok":true}'); }
+      if (url.pathname === '/admin/histadmin') {          // admin tetap untuk UID (juga pemain yang sedang offline: diberikan saat masuk lagi)
+        const uid = String(url.searchParams.get('uid') || ''), on = url.searchParams.get('on') === '1';
+        if (!history[uid]) return res.end('{"ok":false,"error":"UID tidak ada di riwayat"}');
+        if (on) adminUids.add(uid); else adminUids.delete(uid); saveAdmins();
+        const live = [...peers.values()].find(p => p.uid === uid); if (live && host) sendAc('admin', { peer: live.id, on });
+        log(`admin: ${on ? 'jadikan' : 'cabut'} admin ${history[uid].name} (riwayat)`); return res.end('{"ok":true}');
+      }
+      if (url.pathname === '/admin/schedule') return res.end(JSON.stringify({ ok: true, tz: sched.tz, now: hhmm(local(Date.now())), tasks: sched.tasks }));
+      if (url.pathname === '/admin/scheduleput') {
+        let j; try { j = JSON.parse(url.searchParams.get('t') || '{}'); } catch (e) { return res.end('{"ok":false,"error":"data rusak"}'); }
+        try {
+          const old = sched.tasks.find(x => x.id === j.id); if (!old && sched.tasks.length >= 30) throw new Error('maksimal 30 tugas');
+          const t = normTask(j, old); if (old) sched.tasks[sched.tasks.indexOf(old)] = t; else sched.tasks.push(t);
+          saveJsonSoon(SCHED_FILE, sched); return res.end('{"ok":true}');
+        } catch (e) { return res.end(JSON.stringify({ ok: false, error: e.message })); }
+      }
+      if (url.pathname === '/admin/scheduledel') { sched.tasks = sched.tasks.filter(x => x.id !== url.searchParams.get('id')); saveJsonSoon(SCHED_FILE, sched); return res.end('{"ok":true}'); }
+      if (url.pathname === '/admin/scheduletz') { const z = Number(url.searchParams.get('tz')); if (!(z >= -12 && z <= 14)) return res.end('{"ok":false,"error":"zona waktu -12 sampai 14"}'); sched.tz = z; saveJsonSoon(SCHED_FILE, sched); return res.end('{"ok":true}'); }
+      if (url.pathname === '/admin/schedulerun') {
+        const t = sched.tasks.find(x => x.id === url.searchParams.get('id')); if (!t) return res.end('{"ok":false,"error":"tugas tidak ada"}');
+        runTask(t, 'manual').then(r => res.end(JSON.stringify({ ok: r.ok, error: r.ok ? undefined : r.msg }))); return;
+      }
+      if (url.pathname === '/admin/presets') return res.end(JSON.stringify({ ok: true, presets: Object.entries(allPresets()).map(e => presetSummary(e[0], e[1])) }));
+      if (url.pathname === '/admin/presetsave') {
+        const name = String(url.searchParams.get('name') || '').replace(/[<>"'`]/g, '').trim().slice(0, 30);
+        if (!name || BUILTIN[name]) return res.end('{"ok":false,"error":"nama tidak valid"}');
+        if (!hostState) return res.end('{"ok":false,"error":"host belum mengirim status"}');
+        if (!presets[name] && Object.keys(presets).length >= 30) return res.end('{"ok":false,"error":"maksimal 30 paket"}');
+        const copy = o => o === undefined ? undefined : JSON.parse(JSON.stringify(o));
+        presets[name] = { at: Date.now(), rules: Object.assign({}, hostState.rules || rulesNow || {}), kit: copy(hostState.kit), pvp: hostState.pvp === undefined ? undefined : !!hostState.pvp, announce: copy(hostState.announce) };
+        saveJsonSoon(PRESET_FILE, presets); log(`admin: paket "${name}" disimpan`); return res.end('{"ok":true}');
+      }
+      if (url.pathname === '/admin/presetload') {
+        const n = String(url.searchParams.get('name') || ''), p = allPresets()[n];
+        if (!p) return res.end('{"ok":false,"error":"paket tidak ada"}'); if (!host) return res.end('{"ok":false,"error":"host offline"}');
+        const c = presetApply(p); log(`admin: paket "${n}" dimuat (${c} aturan)`); sendAc('say', { text: 'Pengaturan server diganti: ' + n }); return res.end(JSON.stringify({ ok: true, rules: c }));
+      }
+      if (url.pathname === '/admin/presetdel') { const n = String(url.searchParams.get('name') || ''); if (BUILTIN[n]) return res.end('{"ok":false,"error":"paket contoh tidak bisa dihapus"}'); delete presets[n]; saveJsonSoon(PRESET_FILE, presets); return res.end('{"ok":true}'); }
       if (url.pathname === '/admin/giftdel') { const i = Number(url.searchParams.get('i')); if (i >= 0 && i < gifts.length) { gifts.splice(i, 1); saveGifts(); } return res.end('{"ok":true}'); }
       if (url.pathname === '/admin/rulesdata') return res.end(JSON.stringify({ online: !!host, values: rulesNow, defs: RULE_DEFS.map(d => ({ k: d[0], label: d[1], type: d[2], min: d[3], max: d[4], opts: d[2] === 'l' ? NPC_OFF_OPTS.map(o => ({ id: o[0], label: o[1] })) : undefined })) }));
       if (url.pathname === '/admin/setrule') {
@@ -548,7 +677,7 @@ load();setInterval(load,5000);
   // buang koneksi mati (proxy Railway bisa memutus koneksi diam)
   const hb = setInterval(() => wss.clients.forEach(ws => { if (!ws.isAlive) return ws.terminate(); ws.isAlive = false; try { ws.ping(); } catch (e) {} }), 25000);
   server.on('close', () => { clearInterval(hb); clearInterval(flushT); });
-  const api = { server, wss, roomNow: () => (host && room ? roomInfo() : null), control: null, weatherFn: null, vehicleFn: null, difficultyFn: null, onPlayers: null, forceSave: null, sendSave: () => sendAc('save', {}), state: () => ({ host: !!host, peers: peers.size, queue: queue.length }) };
+  const api = { server, wss, restartHostFn: null, schedTick, roomNow: () => (host && room ? roomInfo() : null), control: null, weatherFn: null, vehicleFn: null, difficultyFn: null, onPlayers: null, forceSave: null, sendSave: () => sendAc('save', {}), state: () => ({ host: !!host, peers: peers.size, queue: queue.length }) };
   return api;
 }
 
